@@ -15,7 +15,8 @@ services:
   nginx:
     container_name: nginx
     image: docker.io/library/nginx:latest
-    restart: always
+    #image: ghcr.io/gvozdetsky/ruxen
+    #restart: always
     volumes:
       - ./nginx/etc/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/etc/templates:/etc/nginx/templates:ro
@@ -24,8 +25,6 @@ services:
       #- /imobiliar.tst:/imobiliar.tst:ro
     env_file:
       - .env
-    environment:
-      POSTGRES_INITDB_ARGS: '--locale-provider=icu --icu-locale=pt-BR'
     ports:
       #- 443:443
       - 8080:80
@@ -99,9 +98,9 @@ services:
     env_file:
       - .env
     working_dir: /app
-    depends_on:
-      - postgres
-      - redis
+    #depends_on:
+      #- postgres
+      #- redis
     deploy:
       resources:
         limits:
@@ -121,9 +120,9 @@ services:
       #- ./target/release/nfe_import:/app/nfe_import
     env_file:
       - .env
-    depends_on:
-      - redis
-      - rufs-nfe
+    #depends_on:
+      #- redis
+      #- rufs-nfe
     entrypoint: ["/app/nfe_import"]
     deploy:
       resources:
@@ -141,9 +140,9 @@ services:
       - .env
     depends_on:
       - curl
-      - redis
-      - firebirdsql-v2_5
-      - rufs-nfe
+      #- redis
+      #- firebirdsql-v2_5
+      #- rufs-nfe
     entrypoint: ["/app/clipp_import"]
     deploy:
       resources:
@@ -170,3 +169,11 @@ services:
     tty: true
     depends_on:
       - selenium-standalone-firefox
+  rust-build:
+    container_name: rust-build
+    image: localhost/rust-runtime:latest
+    command: sleep infinity
+  rust-runtime:
+    container_name: rust-runtime
+    image: localhost/rust-runtime:latest
+    command: sleep infinity

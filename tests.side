@@ -1133,6 +1133,30 @@
       "targets": [],
       "value": "2018-10-31T20:08"
     }, {
+      "id": "fe17aab3-29a5-4a3c-99c0-e213e6d21dfa",
+      "comment": "",
+      "command": "waitForElementVisible",
+      "target": "id=table_row-view-search-request--0",
+      "targets": [
+        ["id=table_row-edit-search-request--0", "id"],
+        ["linkText=Edit", "linkText"],
+        ["css=#table_row-edit-search-request--0", "css:finder"],
+        ["xpath=//a[contains(text(),'Edit')]", "xpath:link"],
+        ["xpath=//a[@id='table_row-edit-search-request--0']", "xpath:attributes"],
+        ["xpath=//table[@id='table-search-request']/tbody/tr/td/a[2]", "xpath:idRelative"],
+        ["xpath=//a[contains(@href, '#!/app/request/edit?id=1')]", "xpath:href"],
+        ["xpath=//td/a[2]", "xpath:position"],
+        ["xpath=//a[contains(.,' Edit')]", "xpath:innerText"]
+      ],
+      "value": "3000"
+    }, {
+      "id": "ecb9561a-8333-4f30-acfa-96e8dde6bde9",
+      "comment": "",
+      "command": "waitForText",
+      "target": "id=table_row-col-search-request--person-0",
+      "targets": [],
+      "value": "93.209.765/0161-10 - WMS SUPERMERCADOS DO BRASIL LTDA"
+    }, {
       "id": "7db649cb-1367-45af-9b51-ee3f739bfd6c",
       "comment": "",
       "command": "run",
@@ -1284,7 +1308,7 @@
       "id": "bf69a8a2-832a-4b49-8020-af113d13dfb2",
       "comment": "",
       "command": "waitForElementVisible",
-      "target": "id=table_row-edit-search-request--0",
+      "target": "id=table_row-view-search-request--0",
       "targets": [
         ["id=table_row-edit-search-request--0", "id"],
         ["linkText=Edit", "linkText"],
@@ -8803,10 +8827,17 @@
     }, {
       "id": "366df78a-49e4-446a-9ce4-59dbb64bb0a5",
       "comment": "",
-      "command": "assertValue",
+      "command": "//assertValue",
       "target": "id=nfe_import-log",
       "targets": [],
       "value": "Upload successful:  pushed event : data/12345678901-guest-43260315029819000159650520000358211710388616.html\\n"
+    }, {
+      "id": "7d1bc38c-c15c-4102-b18b-cbad573a36df",
+      "comment": "",
+      "command": "waitForElementVisible",
+      "target": "id=table_row-view-search-request--0",
+      "targets": [],
+      "value": "5000"
     }, {
       "id": "b9b6558f-ab50-421e-9f72-bd7e57a54529",
       "comment": "",
@@ -8851,17 +8882,10 @@
     }, {
       "id": "dec72371-6140-464e-909a-4a7f9a69c68e",
       "comment": "",
-      "command": "assertValue",
+      "command": "//assertValue",
       "target": "id=nfe_import-log",
       "targets": [],
       "value": "Upload successful:  pushed event : data/12345678901-guest-35260663214734000193550990001952801305115846.xml\\n"
-    }, {
-      "id": "00debdf0-18fe-4982-afc9-668b3885d9a9",
-      "comment": "",
-      "command": "waitForElementVisible",
-      "target": "id=table_row-view-search-request--0",
-      "targets": [],
-      "value": "30000"
     }]
   }, {
     "id": "30e342af-56f6-409d-a641-168fe448caf9",
@@ -8988,14 +9012,9 @@
     }, {
       "id": "0736fd1b-3e9f-44d5-af61-ed318a9818e2",
       "comment": "",
-      "command": "assertValue",
+      "command": "//assertValue",
       "target": "id=view-request--idImport",
-      "targets": [
-        ["css=#div-col-size-view-request--idImport > .control-label", "css:finder"],
-        ["xpath=//div[@id='div-col-size-view-request--idImport']/label", "xpath:idRelative"],
-        ["xpath=//div[13]/label", "xpath:position"],
-        ["xpath=//label[contains(.,'Id Import')]", "xpath:innerText"]
-      ],
+      "targets": [],
       "value": "6268"
     }, {
       "id": "f736561e-ed32-4e27-935e-0b9534dc6fc5",

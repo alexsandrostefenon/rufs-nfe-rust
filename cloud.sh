@@ -146,10 +146,6 @@ function db_drop() {
 }
 
 function clipp_import() {
-  $compose_cli_local up -d firebirdsql-v2_5
-  sleep 8
-  $compose_cli_local up -d clipp-import
-  sleep 8
   local date_initial=$1
   local customer=$2
   local user_name=$3
@@ -162,6 +158,10 @@ function clipp_import() {
     password=$(echo -n $password | openssl dgst -md5 | grep -oP '\w{16,}')
   fi
 
+  $exec $compose_cli_target up -d firebirdsql-v2_5
+  sleep 4;
+  $exec $compose_cli_target up -d clipp-import
+  sleep 4;
   JWT=$($compose_cli_local exec curl curl -s http://rufs-nfe:8080/rest/login -H 'Content-Type: application/json' -d '{"user":"'$customer'.'$user_name'", "password": "'$password'"}' | grep -oP '[\w_\.\-]{128,}')
   $docker_cli_local exec -it redis redis-cli xadd clipp '*' data '{"customer": "'$customer'", "authorization": "'$JWT'", "dateInitial": "'$date_initial'", "dbUrl": "firebird://SYSDBA:masterkey@firebirdsql-v2_5:3050//var/lib/firebird/data/clipp-'$customer'.fdb?charset=WIN1252"}'
 }
@@ -193,9 +193,6 @@ function compile() {
 
 function test_side() {
   $compose_cli_local down selenium-side-runner
-  sleep 4
-  $compose_cli_local up -d selenium-standalone-firefox
-  sleep 4
   $compose_cli_local up -d selenium-side-runner
   sleep 4
   mkdir -p ./tmp
@@ -204,19 +201,47 @@ function test_side() {
   jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("^id=new-\\w+--date")) | select(.command == "type")).command = "//type"' ./tmp/tmp0.json > ./tmp/tests.json
   #jq '((.tests[] | select(.name | test("request_buy_new_2")).commands[]) | select(.target == "id=table_row-col-search-account_balance--balance-0")).target = "id=table_row-col-search-account_balance--balance-2"' ./tmp/tmp1.json > ./tmp/tests.json
 
-  #$docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
-  #$compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_sefaz' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
-
   $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
   $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'main' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
 
-  if [[ -f 'data/_clipp-12345678901.fdb' ]]; then
+  if [[ -f 'data/clipp-12345678901.fdb' ]]; then
     $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
     clipp_import 2024-09-12 12345678901 guest 123456
     $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_clipp' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
   fi
 
+  $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
+  $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_sefaz' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
   #jq '((.tests[] | select(.name == "remove_request_2").commands[]) | select(.id == "12835e51-ee6c-4fed-a9df-8ede5f3e880a")).target = "id=table_row-edit-edit-request--search-request_product--1"' ./tmp/tests.json > ./tmp/tmp0.json;
+}
+
+function update() {
+  if [ "$vps_provider" = 'local' ]; then
+    exec=''
+  fi
+
+  $exec $compose_cli_target down nginx
+  $exec $compose_cli_target down clipp-import
+  $exec $compose_cli_target down nfe-import
+  $exec $compose_cli_target down rufs-nfe
+  $exec $compose_cli_target down redis
+  $exec $compose_cli_target up -d postgres redis registry
+  sleep 4;
+
+  if [ "$vps_provider" != 'local' ]; then
+    db_backup
+    $exec $docker_cli_target pull localhost:5000/rufs-nfe-rust:latest
+  fi
+
+  $exec $compose_cli_target up -d rufs-nfe
+  sleep 4;
+  $exec $compose_cli_target up -d nfe-import
+
+  if [ "$vps_provider" != 'local' ]; then
+    $exec $docker_cli_target run --rm --name certbot -p 80:80 -v "./etc/letsencrypt:/etc/letsencrypt" -v "./var/lib/letsencrypt:/var/lib/letsencrypt" certbot/certbot renew
+  fi
+
+  $exec $compose_cli_target up -d nginx
 }
 
 if [ "$vps_provider" != 'local' ]; then
@@ -306,10 +331,6 @@ fi
 
 if [ "$cmd_import" != '' ]; then
   if [ "$cmd_import" = 'remote' ]; then
-    ##psql -c 'select nfe_id from rufs_customer_80803792034.request_nfe order by nfe_id' | sed 's/\s//g' > /tmp/nfe_id_db_sorted.txt
-    ##grep -hoP '\d{10,}\s\d{10,}' tests/nfg-20*.csv | sort | uniq | sed 's/\s//g' > /tmp/nfe_id_csv_sorted.txt
-    ##psql -c 'drop schema if exists rufs_customer_12345678901 cascade';
-    ##psql -c 'ALTER SCHEMA rufs_customer_80803792034 RENAME TO rufs_customer_12345678901';
     db_backup
     cmd_import=$backup_file
     source "./.env"
@@ -325,21 +346,10 @@ if [ "$cmd_import" != '' ]; then
 fi
 
 if [ "$cmd_test" = 'yes' ]; then
-  $compose_cli_local down clipp-import
-  $compose_cli_local down rufs-nfe
-  $compose_cli_local down nfe-import
-  $compose_cli_local up -d postgres
-  sleep 4;
-  #$compose_cli_local up -d broker
-  #$docker_cli_local exec -it broker /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic nfe
-  #$compose_cli_local up -d redis
-  $compose_cli_local up -d nfe-import
-  #$compose_cli_local up -d rufs-nfe
-  $compose_cli_local down nginx
-  $compose_cli_local up -d nginx
-  sleep 4;
+  update;
   test_side
   $compose_cli_local down selenium-side-runner
+  $compose_cli_local ps
 fi
 
 if [ "$cmd_test_side" = 'yes' ]; then
@@ -363,37 +373,11 @@ if [ "$cmd_deploy" = 'yes' ]; then
 fi
 
 if [ "$cmd_db_backup" = 'yes' ]; then
-  #$exec $compose_cli_target down nginx
-  #$exec $compose_cli_target down nfe-import
-  #$exec $compose_cli_target down rufs-nfe
   db_backup
-  #$exec $compose_cli_target up -d rufs-nfe
-  #$exec $compose_cli_target up -d nfe-import
-  #$exec $compose_cli_target up -d nginx
 fi
 
 if [ "$cmd_update" = 'yes' ]; then
-  if [ "$vps_provider" = 'local' ]; then
-    exec=''
-  fi
-
-  $exec $compose_cli_target down nginx
-  $exec $compose_cli_target down nfe-import
-  $exec $compose_cli_target down rufs-nfe
-
-  if [ "$vps_provider" != 'local' ]; then
-    db_backup
-    $exec $docker_cli_target pull localhost:5000/rufs-nfe-rust:latest
-  fi
-
-  $exec $compose_cli_target up -d rufs-nfe
-  $exec $compose_cli_target up -d nfe-import
-
-  if [ "$vps_provider" != 'local' ]; then
-    $exec $docker_cli_target run --rm --name certbot -p 80:80 -v "./etc/letsencrypt:/etc/letsencrypt" -v "./var/lib/letsencrypt:/var/lib/letsencrypt" certbot/certbot renew
-  fi
-
-  $exec $compose_cli_target up -d nginx
+  update;
 fi
 
 if [ "$cmd_logs" != '' ]; then
@@ -415,7 +399,11 @@ if [ "$cmd_ssh" != '' ]; then
 fi
 
 if [ "$cmd_psql" != '' ]; then
-  $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe
+  if [ "$vps_provider" = 'local' ]; then
+    exec=''
+  fi
+
+  $exec $docker_cli_target exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe
 fi
 
 PGHOST=localhost

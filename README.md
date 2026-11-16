@@ -46,6 +46,13 @@ At first acess, enter with your preferd login name and one secury password.
 
 For users management, login with user 'admin' and same password of first login.
 
-## TODO Features
-https://portaldatransparencia.gov.br/pessoa-juridica/<cnpj>;
-https://servicos.receita.fazenda.gov.br/servicos/cpf/consultasituacao/consultapublica.asp (<cpf> <data_nascimento>);
+## ROADMAP
+- bank_conciliation : import OFX;
+- nfe_import : fill paydate with first util date (need holidays table);
+- check/fill (cnpj, name, cnae, natjur - https://cnae.ibge.gov.br/estrutura/natjur-estrutura.html, born date, adress, ) of juridic person data with https://portaldatransparencia.gov.br/pessoa-juridica/<cnpj>;
+- check/fill (cpf, name, born date and regularity) of person data with https://servicos.receita.fazenda.gov.br/servicos/cpf/consultasituacao/consultapublica.asp (<cpf> <data_nascimento>);
+
+## SQL-GEN
+sqlx-gen generate entities  -s public,rufs_customer_template -S -t ofx_import -u postgres://development:123456@localhost:5432/rufs_nfe &&
+sqlx-gen generate crud -f src/models/models.rs -d postgres -m '*' &&
+sed -i 's/rufs_customer_template\.//g' src/crud/*.rs &&
