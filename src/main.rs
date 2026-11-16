@@ -127,6 +127,70 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::Value;
     use rufs_base_rust::rufs_micro_service::Claims;
 
+    async fn save_file_ofx(text :&str, token_payload: &Claims, headers: &std::collections::HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {        
+        let doc = ofx_rs::parse(text)?;
+        let a = doc.banking().unwrap();
+        let b = a.statement_responses();
+        let mut id = String::new();
+
+        for c in b {
+            if let Some(d) = c.response() {
+                let bank_account = d.bank_account();
+
+                if let Some(e) = d.transaction_list() {
+                    let date_ini = &e.start().to_string()[..14];
+                    let date_end = &e.end().to_string()[..14];
+                    id = format!("{}-{}-{}_a_{}", bank_account.bank_id(), bank_account.account_id(), date_ini, date_end);
+                    break;
+                }
+            }
+        }
+
+        if id.is_empty() {
+            return Err(format!("[server.save_file_ofx] Missing id in file."))?;
+        }
+
+        let file_path = format!("data/{}-{}-{}.ofx", token_payload.customer, token_payload.name, id);
+
+        {
+            #[cfg(debug_assertions)]
+            println!("[server.save_file()] : {file_path}");
+            let mut file = tokio::fs::File::create(&file_path).await?;
+            use tokio::io::AsyncWriteExt;
+            file.write_all(text.as_bytes()).await?;
+        }
+
+        let authorization = headers.get(&"Authorization".to_lowercase()).ok_or("Missing header Authorization")?;
+
+        let authorization = if authorization.starts_with("Bearer ") && authorization.len() > 7 {
+            &authorization[7..]
+        } else {
+            authorization
+        };
+
+        let message = serde_json::json!({"authorization": authorization, "file": file_path});
+        #[cfg(feature = "kafka")]
+        {
+            let message = samsa::prelude::ProduceMessage {
+                partition_id: 0,
+                topic: "nfe".to_string(),
+                key: None,
+                value: Some(samsa::prelude::bytes::Bytes::from(message.to_string())),
+                headers: vec![],
+            };
+
+            MESSAGE_BROKER_PRODUCER.get().ok_or("broken broker")?.produce(message).await;
+        }
+        #[cfg(not(feature = "kafka"))]
+        {
+            let mut con = REDIS_CLIENT.get().ok_or("broken redis")?.get_connection()?;
+            let id: String = redis::Commands::xadd(&mut con, "ofx", "*", &[("data", message.to_string())]).unwrap();
+            println!("[rufs_nfe.upload] Redis Stream added entry with ID: {}", id);
+        }
+
+        Ok(format!(r#"pushed event : {file_path}"#))
+    }
+
     async fn save_file(text :&str, ext :&str, token_payload: &Claims, headers: &std::collections::HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
         let mut text = text.replace("\n", "")
             .replace("&nbsp;", " ")
@@ -448,7 +512,6 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
         if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "request") {
             field.schema_data.extensions.insert("x-title".to_string(), json!("Lista de pagamentos"));
-            field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(-6));
         }
 
         if let Some(field) = rufs.openapi.get_property_mut("person", "cnpjCpf") {
@@ -470,9 +533,31 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "accountOther") {
             field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(-7));
         }
+/*
+        {
+            for field_name in ["id", "dueDate", "payday"] {
+                if let Some(field) = rufs.openapi.get_property_mut("requestPayment", field_name) {
+                    field.schema_data.extensions.insert("x-sortType".to_string(), json!("desc"));
+                }
+            }
 
-        if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "account") {
-            field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(-5));
+            let mut order_index = 2;
+
+            for field_name in ["account_other", "request", "type", "number", "balance", "value", "id", "account", "dueDate", "payday"] {
+                if let Some(field) = rufs.openapi.get_property_mut("requestPayment", field_name) {
+                    field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(order_index));
+                    order_index = order_index + 1;
+                }
+            }
+        }
+*/
+        if let Some(field) = rufs.openapi.get_property_mut("accountBalance", "date") {
+            field.schema_data.extensions.insert("x-updatable".to_string(), Value::Bool(false));
+        }
+
+        if let Some(field) = rufs.openapi.get_property_mut("accountBalance", "difference") {
+            field.schema_data.extensions.insert("x-hidden".to_string(), Value::Bool(true));
+            //field.schema_data.extensions.insert("x-tableVisible".to_string(), Value::Bool(true));
         }
 
         rufs.store_open_api()?;
@@ -566,6 +651,8 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                         warp_try!(save_file(&text, "xml", &token_payload, &headers).await)
                     } else if query.contains("type=html") {
                         warp_try!(save_file(&text, "html", &token_payload, &headers).await)
+                    } else if query.contains("type=ofx") {
+                        warp_try!(save_file_ofx(&text, &token_payload, &headers).await)
                     } else {
                         warp_try!(save_file(&text, "txt", &token_payload, &headers).await)
                     };

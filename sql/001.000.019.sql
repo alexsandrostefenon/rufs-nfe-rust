@@ -1,7 +1,6 @@
 DO $$
 DECLARE
     schema_name text;
-    tables text[];
     table_name text;
 BEGIN
     FOR schema_name IN SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname LIKE 'rufs_customer_%' LOOP
