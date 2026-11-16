@@ -221,12 +221,6 @@ function updateReferences(event, changes) {
 			});
 		}
 	}
-	// data_view_response.references[data_view_id] = json!(map_list);
-	//
-	// <input class="form-control" id="{form_id}--{field_name}" name="{field_name}" list="list--{form_id}--{field_name}">
-	// <datalist ng-if="field.filterResultsStr.length >  20" id="list--{form_id}--{field_name}">{html_options_str}</datalist>
-	//
-	// <select class="form-control" id="{form_id}--{field_name}" name="{field_name}"><option value=""></option>{html_options_str}</select>
 }
 
 function updateTables(event, tables) {
@@ -588,7 +582,7 @@ let appOnClick = async (event) => {
 
 	//element.focus();
 	// TODO : remover após resolver o problemar do webdriver retornar o "fieldset" ao invés do "button".
-	if (element.id.startsWith("fieldset")) {
+	if (element.id != null && element.id.startsWith("fieldset")) {
 		const id = element.id.replace("fieldset", "apply");
 		element = document.getElementById(id);
 
@@ -719,11 +713,28 @@ function processLoginResponse(login_response, data_view_manager) {
 		appOnClick(event);
 	});
 
-	window.rufs_js_callback = function(str) {
-		notify(str);
+	window.rufs_js_callback = function(event_str) {
+		const camelToSnake = (str) => {
+			return str.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+		};
+
+		notify(event_str);
+/*
+    // {"service":"request","action":"notify","primaryKey":{"id":2}}
+*/
+		const event = JSON.parse(event_str);
+		const schema = camelToSnake(event.service);
+		const id = `div-table-search-${schema}`;
+		const element = document.getElementById(id);
+
+		if (element != null && element.hidden == false) {
+			const element = {href: `#!/app/${schema}/search`};
+			const event = {target: element, type: "click"};
+			appOnClick(event);
+		}
 
 		for (let callback of listeners) {
-			setTimeout(() => callback(str), 1000);
+			setTimeout(() => callback(event_str), 1000);
 		}
 	}
 }

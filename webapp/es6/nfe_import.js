@@ -122,6 +122,21 @@ async function upload(text) {
 		text = text.replaceAll("b2wo:", "");
 		text = text.replaceAll("ns3:", "");
 		type = "xml";
+	} else if (text.includes("OFXHEADER:100")) {
+		type = "ofx";
+		const formData = new FormData();
+		formData.append('file', text);
+		const headers = {"Authorization": "Bearer " + loginResponse.jwt_header};
+		fetch(`upload?type=${type}`, {method: "POST", headers, body: formData})
+		.then(response => response.json())
+		.then(data => {
+			log('Upload successful: ', data);
+		})
+		.catch(error => {
+			console.error('Upload failed:', error);
+		});
+
+		return;
 	}
 
 	const match = regExpNfeChaveAcesso.exec(text);
@@ -270,7 +285,13 @@ async function init(debug) {
 			const listDevices = [];
 			const listDevicesOptions = [];
 			listDevicesOptions.push(`<option value="file">Importar arquivo</option>`);
-			const _stream = await navigator.mediaDevices.getUserMedia({video: {width: 1280, height: 720}, audio: false});
+			const mediaParams = {video: {width: 1280, height: 720}, audio: false};
+
+			try {
+				const _stream = await navigator.mediaDevices.getUserMedia(mediaParams);
+			} catch (error) {
+				console.error(`[nfe_import.init.init_camera] navigator.mediaDevices.getUserMedia(${mediaParams}) : `, error);
+			}
 
 			if (navigator.mediaDevices.enumerateDevices != undefined) {
 				let barcode_camera = null;
