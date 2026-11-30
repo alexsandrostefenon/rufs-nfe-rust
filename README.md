@@ -53,6 +53,16 @@ For users management, login with user 'admin' and same password of first login.
 - check/fill (cpf, name, born date and regularity) of person data with https://servicos.receita.fazenda.gov.br/servicos/cpf/consultasituacao/consultapublica.asp (<cpf> <data_nascimento>);
 
 ## SQL-GEN
-sqlx-gen generate entities  -s public,rufs_customer_template -S -t ofx_import -u postgres://development:123456@localhost:5432/rufs_nfe &&
-sqlx-gen generate crud -f src/models/models.rs -d postgres -m '*' &&
-sed -i 's/rufs_customer_template\.//g' src/crud/*.rs &&
+sqlx-gen generate entities -s public,rufs_customer_template -t ofx_import,account,account_balance,request_payment -u postgres://development:123456@localhost:5432/rufs_nfe &&
+sqlx-gen generate crud -f src/models/ofx_import.rs -d postgres -m '*' &&
+sqlx-gen generate crud -f src/models/account.rs -d postgres -m '*' &&
+sqlx-gen generate crud -f src/models/account_balance.rs -d postgres -m '*' &&
+sqlx-gen generate crud -f src/models/request_payment.rs -d postgres -m '*' &&
+sed -i 's/rufs_customer_template\.//g' src/crud/*.rs
+
+## NFE
+https://piloto-cbs.tributos.gov.br/servico/calculadora-consumo/calculadora/calculadora-offline
+https://piloto-cbs.tributos.gov.br/servico/calculadora-consumo/calculadora/calculadora-offline/calculadora-offline-instrucoes
+
+## Oficial data tables
+- banks : https://www.bcb.gov.br/content/estabilidadefinanceira/str1/ParticipantesSTR.csv;

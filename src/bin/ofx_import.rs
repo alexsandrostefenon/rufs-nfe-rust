@@ -1,6 +1,34 @@
+use std::str::FromStr;
+
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
+use rufs_nfe_rust::{crud::{account_repository::AccountRepository, ofx_import_repository::{InsertOfxImportParams, OfxImportRepository}, request_payment_repository::RequestPaymentRepository}, models::{ofx_import::OfxImport, request_payment::RequestPayment}};
+use rust_decimal::{Decimal, prelude::FromPrimitive};
 use serde_json::{Value};
+use sqlx::{AssertSqlSafe, ConnectOptions, postgres::PgConnectOptions};
+use time::OffsetDateTime;
 use tokio::{fs::File, io::AsyncReadExt};
+use ofx_rs::types::{OfxDateTime};
+
+fn ofx_to_naive_local(ofx_dt: &OfxDateTime) -> Option<NaiveDateTime> {
+    // Access the underlying time::OffsetDateTime (via Deref or .as_ref())
+    let odt: &OffsetDateTime = ofx_dt.as_offset_date_time();
+
+    let date = NaiveDate::from_ymd_opt(
+        odt.year(),
+        odt.month() as u8 as u32,
+        odt.day() as u32,
+    )?;
+
+    let time = NaiveTime::from_hms_nano_opt(
+        odt.hour() as u32,
+        odt.minute() as u32,
+        odt.second() as u32,
+        0,
+    )?;
+
+    Some(NaiveDateTime::new(date, time))
+}
 
 async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
 	let Some(file_path) = message.get("file") else {
@@ -51,77 +79,155 @@ async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
 	let doc = ofx_rs::parse(text)?;
 	let a = doc.banking().unwrap();
 	let b = a.statement_responses();
-/*
-	let repository = {
-		let database_url = rufs_base_rust::rufs_micro_service::RufsMicroService::build_db_uri(None, None, None, None, Some("rufs_nfe"), None);
-		let pool = sqlx::postgres::PgPoolOptions::new()
-		.after_connect(|conn, _meta| Box::pin(async move {
-			sqlx::query("SET search_path TO auth, public")
+	let database_url = rufs_base_rust::rufs_micro_service::RufsMicroService::build_db_uri(None, None, None, None, Some("rufs_nfe"), None);
+	let sql = format!("SET search_path TO public, rufs_customer_{}", customer.as_str());
+	let options = PgConnectOptions::from_str(&database_url)?;//.log_statements(tracing::log::LevelFilter::Debug);
+	let pool = sqlx::postgres::PgPoolOptions::new()
+	.after_connect(move |conn, _meta| Box::pin({
+		let value = sql.clone();
+		async move {
+			sqlx::query(AssertSqlSafe(value.as_str()))
 				.execute(conn).await?;
 			Ok(())
-		}))
-		.connect(&database_url).await?;
-		crate::crud::models::OfxImportRepository::new(pool)
-	};
- */
+		}
+	}))
+	.connect_with(options).await?;
+
+	let ofx_import_repository = OfxImportRepository::new(pool.clone());
+
 	for c in b {
 		if let Some(d) = c.response() {
+			let mut balance = if let Some(balance) = d.ledger_balance() {
+				balance.amount().as_decimal().as_f64()
+			} else {
+				0.0
+			};
+
 			let bank_account = d.bank_account();
 
 			if let Some(e) = d.transaction_list() {
-				let id = format!("{}-{}-{}_a_{}", bank_account.bank_id(), bank_account.account_id(), e.start(), e.end());
+				let bank_id = bank_account.bank_id().to_string();
+				let account_id = bank_account.account_id().to_string();
+				let id = format!("{bank_id}-{account_id}-{}_a_{}", e.start(), e.end());
 				println!("id : {id}");
 
-				for item in e.transactions() {
-					let Some(memo) = item.memo() else {
+				for item in e.transactions().iter().rev() {
+					let fit_id = item.fit_id().to_string();
+					let transaction_type = item.transaction_type().to_string();
+					let date_posted = ofx_to_naive_local(item.date_posted()).unwrap_or_default();
+					let amount = item.amount().as_decimal();
+
+					let memo = if let Some(memo) = item.memo() {
+						Some(memo.to_string())
+					} else {
 						eprintln!("Missing memo from item '{:?}'.", item);
-						continue;
+						None
 					};
 
-					let regex = Regex::new(r#"\s?(?P<day>[0123]\d)\s?(?P<month>[01]\d)$"#)?;
+					if ofx_import_repository.get(bank_id.clone(), account_id.clone(), fit_id.clone()).await?.is_none() {
+						let _res = ofx_import_repository.insert(&InsertOfxImportParams{ bank_id: bank_id.clone(), account_id: account_id.clone(), fit_id, transaction_type, date_posted, amount, balance: Decimal::from_f64(balance).unwrap_or_default(), memo, request_payment: None }).await?;
+					}
 
-					let (day, month, pos_end) = if let Some(cap) = regex.captures(memo) {
-						(cap.name("day"), cap.name("month"), cap.get(0).unwrap().start())
-					} else {
-						(None, None, memo.len())
-					};
-
-					let regex = Regex::new(r#"^(?P<type>ON|DA|RSHOP|PIX TRANSF|PIX QRS|DEV PIX|RSCSS|RSCCS|PAY|SAQUE|REND) (?P<name>.*)"#)?;
-
-					let Some(cap) = regex.captures(&memo[0..pos_end]) else {
-						return Err(format!("Broken memo from '{memo}'."))?;
-					};
-
-					let Some(typ) = cap.name("type") else {
-						return Err(format!("Missing type from memo '{memo}'."))?;
-					};
-
-					let Some(name) = cap.name("name") else {
-						return Err(format!("Missing name from memo '{memo}'."))?;
-					};
-
-					let date = if let Some(day) = day && let Some(month) = month {
-						format!("2026-{}-{}", month.as_str(), day.as_str())
-					} else {
-						if day.is_some() || month.is_some() {
-							return Err(format!("broken day ({:?}) / month ({:?})", day, month))?;
-						}
-
-						"".to_string()
-					};
-
-					println!("transaction_type : {}, date : {}, date_posted : {}, amount : {}, fit_id : {}, type : {:?}, name : {:?}", item.transaction_type(), date, item.date_posted(), item.amount(), item.fit_id(), typ.as_str(), name.as_str());
-					//pg_conn.execute(&format!("UPDATE rufs_customer_{}.request_payment SET payday=$1", customer.as_str()), &[&date]).await?;
+					balance -= amount.as_f64();
 				}
 			}
-			
-			if let Some(balance) = d.ledger_balance() {
-				/*
-				amount: OfxAmount, <BALAMT>23833.59
-				as_of: OfxDateTime, <DTASOF>20261105100000[-03:EST]
-				*/
-				println!("balance_list : {:?}", balance);
+		}
+	}
+
+	let list = ofx_import_repository.get_all().await?;
+	let account_repository = AccountRepository::new(pool.clone());
+	let accounts = account_repository.get_all().await?;
+	let request_payment_repository = RequestPaymentRepository::new(pool.clone());
+	let regex_date_ref = Regex::new(r#"\s?(?P<day>[0123]\d)\s?(?P<month>[01]\d)$"#)?;
+	let regex_memo = Regex::new(r#"^(?P<type>ON|DA|RSHOP|PIX TRANSF|PIX QRS|DEV PIX|RSCSS|RSCCS|PAY|SAQUE|REND) (?P<name>.*)"#)?;
+	let regex_itau = Regex::new(r#"^(?P<agency>\d{4})(?P<account>\d{5})(?P<account_dv>\d)$"#)?;
+
+	for item in list {
+		let (regex_account, bank_code) = if item.bank_id == "0341" {
+			(&regex_itau, "341")
+		} else {
+			continue;
+		};
+	
+		let Some(cap) = regex_account.captures(&item.account_id) else {
+			return Err(format!("Broken account_id from '{}'.", item.account_id))?;
+		};
+
+		let Some(agency) = cap.name("agency") else {
+			return Err(format!("Missing agency from account_id '{}'.", item.account_id))?;
+		};
+
+		let Some(account) = cap.name("account") else {
+			return Err(format!("Missing account from account_id '{}'.", item.account_id))?;
+		};
+
+		let Some(account_dv) = cap.name("account_dv") else {
+			return Err(format!("Missing account_dv from account_id '{}'.", item.account_id))?;
+		};
+
+		let account_with_dv = format!("{}-{}", account.as_str(), account_dv.as_str());
+
+		let Some(account) = accounts.iter().find(|&account| {
+			if let Some(x) = &account.bank_code && x == bank_code {
+				if let Some(x) = &account.agency && x == agency.as_str() {
+					if let Some(x) = &account.number && x == account_with_dv.as_str() {
+						return true;
+					}
+				}
 			}
+
+			false
+		}) else {
+			eprintln!("Missing account from {bank_code}, agency {}, account_with_dv {account_with_dv}.", agency.as_str());
+			continue;
+		};
+
+		let Some(memo) = item.memo else {
+			eprintln!("Missing memo from item '{:?}'.", item);
+			continue;
+		};
+
+		let (day, month, pos_end) = if let Some(cap) = regex_date_ref.captures(memo.as_str()) {
+			(cap.name("day"), cap.name("month"), cap.get(0).unwrap().start())
+		} else {
+			(None, None, memo.len())
+		};
+
+		let Some(cap) = regex_memo.captures(&memo[0..pos_end]) else {
+			return Err(format!("Broken memo from '{memo}'."))?;
+		};
+
+		let Some(typ) = cap.name("type") else {
+			return Err(format!("Missing type from memo '{memo}'."))?;
+		};
+
+		let Some(name) = cap.name("name") else {
+			return Err(format!("Missing name from memo '{memo}'."))?;
+		};
+
+		let date = if let Some(day) = day && let Some(month) = month {
+			let str = format!("2026-{}-{} 00:00:00", month.as_str(), day.as_str());
+			let res = NaiveDateTime::parse_from_str(&str, "%Y-%m-%d %H:%M:%S")?;
+			res
+		} else {
+			if day.is_some() || month.is_some() {
+				return Err(format!("broken day ({:?}) / month ({:?})", day, month))?;
+			}
+
+			continue;
+		};
+
+        let list_payments = sqlx::query_as::<_, RequestPayment>(r#"SELECT * FROM request_payment WHERE account=$1 and CAST(due_date AS date)=$2 and payday IS NULL"#)
+        .bind(account.id)
+        .bind(date)
+        .fetch_all(&pool)
+        .await?;
+
+		if let Some(request_payment) = list_payments.iter().find(|&x| (x.value.abs() - item.amount.abs()) <= Decimal::new(100, 2).abs()) {
+			let _res = sqlx::query_as::<_, RequestPayment>(r#"UPDATE request_payment SET payday = $1 WHERE id = $2 RETURNING *"#)
+			.bind(&item.date_posted).bind(request_payment.id).fetch_one(&pool).await?;
+			let _res = sqlx::query_as::<_, OfxImport>(r#"UPDATE ofx_import SET request_payment = $1 WHERE bank_id = $2 and account_id = $3 and fit_id = $4 RETURNING *"#)
+			.bind(request_payment.id).bind(&item.bank_id).bind(&item.account_id).bind(&item.fit_id).fetch_one(&pool).await?;
 		}
 	}
 
@@ -188,7 +294,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 			println!("[ofx_import.main] Group already exists: {e:?}")
 		}
 
-		let opts = redis::streams::StreamReadOptions::default().block(10000).group(GROUP_NAME, "nfe-import-1");
+		let opts = redis::streams::StreamReadOptions::default().block(10000).group(GROUP_NAME, "ofx-import-1");
 
 		loop {
 			let srr: Result<redis::streams::StreamReadReply, redis::RedisError> = redis::Commands::xread_options(&mut con,
@@ -252,11 +358,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+	use tracing_subscriber::EnvFilter;
 
     #[tokio::test]
     async fn main() -> Result<(), Box<dyn std::error::Error>> {
+		tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::new("info,sqlx::query=debug"))
+        .init();
+	
 		let list = [
-  			"0341-8689241894-20260810100000_a_20261105100000.ofx",
+  			"0BBB-AAAACCCCCV-20260810100000_a_20261105100000.ofx",
 		];
 
 		let customer_user = "12345678901.guest";

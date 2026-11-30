@@ -129,6 +129,24 @@ services:
         limits:
           cpus: '0.25'
           #memory: 100M
+  ofx-import:
+    container_name: ofx-import
+    image: localhost/rufs-nfe-rust:latest
+    working_dir: /app
+    volumes:
+      - ${HOME}/data:/app/data
+      #- ./target/release/ofx_import:/app/ofx_import
+    env_file:
+      - .env
+    #depends_on:
+      #- redis
+      #- rufs-nfe
+    entrypoint: ["/app/ofx_import"]
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          #memory: 100M
   clipp-import:
     container_name: clipp-import
     image: localhost/rufs-nfe-rust:latest

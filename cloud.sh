@@ -75,7 +75,7 @@ while true; do
     cmd_logs="$2"
 
     if [ "$cmd_logs" = 'all' ]; then
-      cmd_logs='rufs-nfe nfe-import nginx'
+      cmd_logs='rufs-nfe nfe-import ofx-import nginx'
     fi
 
     shift 2
@@ -222,7 +222,7 @@ function update() {
 
   $exec $compose_cli_target down nginx
   $exec $compose_cli_target down clipp-import
-  $exec $compose_cli_target down nfe-import
+  $exec $compose_cli_target down nfe-import ofx-import
   $exec $compose_cli_target down rufs-nfe
   $exec $compose_cli_target down redis
   $exec $compose_cli_target up -d postgres redis registry
@@ -235,7 +235,7 @@ function update() {
 
   $exec $compose_cli_target up -d rufs-nfe
   sleep 4;
-  $exec $compose_cli_target up -d nfe-import
+  $exec $compose_cli_target up -d nfe-import ofx-import
 
   if [ "$vps_provider" != 'local' ]; then
     $exec $docker_cli_target run --rm --name certbot -p 80:80 -v "./etc/letsencrypt:/etc/letsencrypt" -v "./var/lib/letsencrypt:/var/lib/letsencrypt" certbot/certbot renew
