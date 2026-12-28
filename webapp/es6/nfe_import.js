@@ -3,6 +3,7 @@ import { showStatus, dataViewManager, loginResponse } from "./app.js";
 const regExpNfeChaveAcesso = /(?<nfeId>\b\d{4}\s?\d{4}\s?\d{4}\s?\d{4}\s?\d{4}\s?(\d{2}\s?)?\d{4}\s?\d{4}\s?\d{4}\s?\d{4}\s?\d{4}\s?\d{2,7}\b)/;
 let stoped = true;
 let nfeIdOld = null;
+let gov_br_auth = "";
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -175,6 +176,10 @@ async function loadFrame(url) {
 	const headers = {
 		"Authorization": "Bearer " + loginResponse.jwt_header
 	};
+
+	if (gov_br_auth != "") {
+		headers["GovBrAuth"] = gov_br_auth;
+	}
 
 	const response = await fetch(`rest/request_nfe?filter[nfeId]=${nfeId}`, {method: "GET", headers});
 	const list = await response.json();
@@ -389,6 +394,10 @@ async function init(debug) {
 		<label for="nfe_import-input_file_qr_code" class="col-sm-2 control-label">Qr-code (Foto/Imagem)</label>
 	    <input id="nfe_import-input_file_qr_code" type="file" accept="image/*"></input>
     </div>
+    <div class="form-group">
+		<label for="nfe_import-gov_br" class="col-sm-2 control-label">Autenticação Gov.Br (Cookie GovBrAuth)</label>
+		<input id="nfe_import-gov_br" type="text"></input>
+    </div>
 	<textarea style="overflow: auto;width: 100%" id="nfe_import-log" rows="5" hidden></textarea>
 </form>
 
@@ -490,12 +499,13 @@ async function process(params) {
 		} else if (form_id == "nfe_import-video_input") {
 			deviceChange(data[form_id]);
 		} else if (form_id == "nfe_import-qr_code" && data[form_id] != "") {
-			const element = document.getElementById(form_id);
 			const res = await loadFrame(data[form_id]);
 
 			if (res != null) {
 				//viewResponse.workingTimeout = 1000;
 			}
+		} else if (form_id == "nfe_import-gov_br") {
+			gov_br_auth = data[form_id].trim();
 		}
 	} else if (event == "keyup") {
 		const oldValue = data[form_id];

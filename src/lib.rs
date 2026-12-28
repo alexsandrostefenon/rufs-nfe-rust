@@ -169,6 +169,7 @@ impl DataViewWatch for RufsNfe {
                         request_product.value_item.unwrap_or(0.0)
                     };
 
+                    let value_item = (value_item * 100.0).round() / 100.0;
                     data_view_child.set_value(server_connection, self, "valueItem", &json!(value_item), None).await?;
 
                     match field_name {
@@ -190,9 +191,9 @@ impl DataViewWatch for RufsNfe {
                     }
                     // payday
                     if [1,4,10,11,12,13].contains(&typ) {
-                        let value = data_view.params.instance.get("date").ok_or("check_set_value 2 : context")?;
-                        //data_view_child.params.instance["payday"] = value.clone();
-                        data_view_child.set_value(server_connection, self, "payday", value, None).await?;
+                        //let value = data_view.params.instance.get("date").ok_or("check_set_value 2 : context")?;
+                        ////data_view_child.params.instance["payday"] = value.clone();
+                        //data_view_child.set_value(server_connection, self, "payday", value, None).await?;
                     }
 
                     let request: Request = serde_json::from_value(data_view.params.instance.clone())?;
@@ -235,12 +236,14 @@ impl DataViewWatch for RufsNfe {
                     let request: Request = serde_json::from_value(data_view.params.instance.clone())?;
                     let products_value_old = f64::trunc((request.products_value.unwrap_or(0.0) * 100.0) + 0.1) / 100.0;
                     let request_products_value_new = products_value_old + scale * product_value_new;
+                    let request_products_value_new = (request_products_value_new * 100.0).round() / 100.0;
                     data_view.set_value(server_connection, self, "productsValue", &json!(request_products_value_new), None).await?;
                     let desc_value_old = f64::trunc((request.desc_value.unwrap_or(0.0) * 100.0) + 0.1) / 100.0;
                     let product_desc_value_new = f64::trunc((request_product.value_desc.unwrap_or(0.0) * 100.0) + 0.1) / 100.0;
-                    let request_desc_value_new = desc_value_old + scale * product_desc_value_new;
+                    let request_desc_value_new = ((desc_value_old + scale * product_desc_value_new) * 100.0).round() / 100.0;
                     data_view.set_value(server_connection, self, "descValue", &json!(request_desc_value_new), None).await?;
-                    data_view.set_value(server_connection, self, "sumValue", &json!(request_products_value_new - request_desc_value_new), None).await?;
+                    let sum_value = ((request_products_value_new - request_desc_value_new) * 100.0).round() / 100.0;
+                    data_view.set_value(server_connection, self, "sumValue", &json!(sum_value), None).await?;
                     let data_view_payment = data_view.childs.iter_mut().find(|item| item.data_view_id.schema_name == "requestPayment").ok_or_else(|| format!("Missing child {} in parent {}", "requestPayment", data_view.data_view_id.schema_name))?;                        
                     let request: Request = serde_json::from_value(data_view.params.instance.clone())?;
                     RufsNfe::request_payment_adjusts(data_view_payment, self, server_connection, &request, None).await?;

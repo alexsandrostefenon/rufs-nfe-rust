@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::Mutex;
 #[cfg(not(target_arch = "wasm32"))]
-use rufs_base_rust::{rufs_micro_service::{RufsMicroService, RufsParams}, openapi::RufsOpenAPI};
+use rufs_base_rust::{entity_manager::EntityManager, openapi::RufsOpenAPI, rufs_micro_service::{RufsMicroService, RufsParams}};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Parser, Debug)]
@@ -192,10 +192,28 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     async fn save_file(text :&str, ext :&str, token_payload: &Claims, headers: &std::collections::HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
+        let re = regex::Regex::new(r"\b(?P<id>\d{22}\s?\d{22})\b").unwrap();
+
+        let Some(cap) = re.captures_iter(&text).last() else {
+            return Err("[save_file] Broken query regex.")?;
+        };
+
+        let Some(id) = cap.name("id") else {
+            return Err("[save_file] Missing 'id' in query regex.")?;
+        };
+
+        let file_path = format!("data/{}-{}-{}.{}", token_payload.customer, token_payload.name, id.as_str(), ext);
+
+        #[cfg(debug_assertions)]
+        tokio::fs::write(file_path.clone() + ".0", text.as_bytes()).await?;
+
         let mut text = text.replace("\n", "")
             .replace("&nbsp;", " ")
             .replace("/script>", "/script>\n")
             ;
+
+        #[cfg(debug_assertions)]
+        tokio::fs::write(file_path.clone() + ".1", text.as_bytes()).await?;
 
         let replaces = [
             (regex::Regex::new(r#"<script.*\/script>"#).unwrap(), ""),
@@ -205,6 +223,9 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         for (regex, replacement) in replaces {
             text = regex.replace_all(&text, replacement).to_string();
         }
+
+        #[cfg(debug_assertions)]
+        tokio::fs::write(file_path.clone() + ".2", text.as_bytes()).await?;
 
         let text = if ext == "html" {
             text
@@ -220,18 +241,6 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         } else {
             text
         };
-
-        let re = regex::Regex::new(r"\b(?P<id>\d{22}\s?\d{22})\b").unwrap();
-
-        let Some(cap) = re.captures_iter(&text).last() else {
-            return Err("[save_file] Broken query regex.")?;
-        };
-
-        let Some(id) = cap.name("id") else {
-            return Err("[save_file] Missing 'id' in query regex.")?;
-        };
-
-        let file_path = format!("data/{}-{}-{}.{}", token_payload.customer, token_payload.name, id.as_str(), ext);
 
         {
             #[cfg(debug_assertions)]
@@ -272,65 +281,101 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         Ok(format!(r#"pushed event : {file_path}"#))
     }
 
-    async fn import_nfe(token_payload: &Claims, line_with_nfe_id :&str, headers :&HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
-        async fn import_nfe_rs(token_payload: &Claims, headers :&HashMap<String, String>, id :&str) -> Result<String, Box<dyn std::error::Error>> {
-            let client = reqwest::Client::new();
+    async fn import_nfe(rufs: Arc<Mutex<RufsMicroService<'static>>>, token_payload: &Claims, line_with_nfe_id :&str, headers :&HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
+        async fn import_nfe_rs(token_payload: &Claims, headers :&HashMap<String, String>, id :&str, gov_br_auth: &str) -> Result<String, Box<dyn std::error::Error>> {
+            async fn download(token_payload: &Claims, headers :&HashMap<String, String>, id :&str, url: &str, params: HashMap<&str, &str>, cookies: &str) -> Result<String, String> {
+                let client = reqwest::Client::new();
+                // accept-encoding: gzip, deflate, br, zstd
+                #[cfg(debug_assertions)]
+                println!("[server.import_nfe_rs({id})] : {url} waiting ...");
+
+                let res = match client.post(url).header(reqwest::header::COOKIE, cookies).form(&params).send().await {
+                    Ok(res) => {
+                        res
+                    },
+                    Err(err) => {
+                        let msg = format!("[import_nfe_rs] Error 1 in send request to {url} : {err}.");
+
+                        if msg.contains("Connection reset by peer") {
+                            match client.post(url).form(&params).send().await {
+                                Ok(res) => {
+                                    res
+                                },
+                                Err(err) => {
+                                    let msg = format!("[import_nfe_rs] Error 2 in send request to {url} : {err}.");
+                                    eprintln!("{msg}");
+                                    return Err(msg)?;
+                                },
+                            }
+                        } else {
+                            eprintln!("{msg}");
+                            return Err(msg)?;
+                        }
+                    },
+                };
+
+                let status = res.status();
+
+                if status == reqwest::StatusCode::OK {
+                    #[cfg(debug_assertions)]
+                    println!("[server.import_nfe_rs({id})] {url} : ... response Ok");
+
+                    let text = match res.text().await {
+                        Ok(text) => text,
+                        Err(err) => Err(err.to_string())?,
+                    };
+
+                    if text.contains("CNPJ") == false {
+                        return Err(text)?;
+                    }
+
+                    #[cfg(debug_assertions)]
+                    {
+                        let path = "/tmp/".to_string() +  url.replace("https://", "").replace("/", "-").as_str() + id + ".html";
+                        let _res = tokio::fs::write(path, text.as_bytes()).await;
+                    }
+
+                    let message = match save_file(&text, "html", &token_payload, &headers).await {
+                        Ok(msg) => msg,
+                        Err(err) => Err(err.to_string())?,
+                    };
+
+                    return Ok(message)
+                } else {
+                    #[cfg(debug_assertions)]
+                    println!("[server.import_nfe_rs({id})] {url} : ... response Failt");
+
+                    match res.text().await {
+                        Ok(msg) => Err(msg),
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+            }
+
+            let url = "https://dfe-portal.svrs.rs.gov.br/NFCe/Consulta";
+            //let url = "https://dfe-portal.svrs.rs.gov.br/Dfe/ConsultaPublicaDfe";
             let mut params = std::collections::HashMap::new();
-            params.insert("sistema", "Dfe");
+            params.insert("sistema", "nfce");
+            //params.insert("sistema", "Dfe");
             params.insert("EhConsultaPublicaSiteSefaz", "True");
             params.insert("Ambiente", "1");
             params.insert("ChaveAcessoDfe", &id);
-            let url = "https://dfe-portal.svrs.rs.gov.br/Dfe/ConsultaPublicaDfe";
-            // accept-encoding: gzip, deflate, br, zstd
-            #[cfg(debug_assertions)]
-            println!("[server.import_nfe_rs({id})] : {url} waiting ...");
+            let cookies = format!("GovBrAuth={gov_br_auth}");
 
-            let res = match client.post(url).form(&params).send().await {
-                Ok(res) => {
-                    res
-                },
+            let res = match download(token_payload, headers, id, url, params, &cookies).await {
+                Ok(text) => text.clone(),
                 Err(err) => {
-                    let msg = format!("[import_nfe_rs] Error 1 in send request to {url} : {err}.");
-
-                    if msg.contains("Connection reset by peer") {
-                        match client.post(url).form(&params).send().await {
-                            Ok(res) => {
-                                res
-                            },
-                            Err(err) => {
-                                let msg = format!("[import_nfe_rs] Error 2 in send request to {url} : {err}.");
-                                eprintln!("{msg}");
-                                return Err(msg)?;
-                            },
-                        }
-                    } else {
-                        eprintln!("{msg}");
-                        return Err(msg)?;
-                    }
+                    eprintln!("Response of {url} : {err}, trying fallback.");
+                    // curl --url 'https://www.sefaz.rs.gov.br/ASP/AAE_ROOT/NFE/SAT-WEB-NFE-NFC_2.asp' -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'HML=false&chaveNFe=43261202463295000168650030003142171003156679'
+                    let url = "https://www.sefaz.rs.gov.br/ASP/AAE_ROOT/NFE/SAT-WEB-NFE-NFC_2.asp";
+                    let mut params = std::collections::HashMap::new();
+                    params.insert("HML", "false");
+                    params.insert("chaveNFe", &id);
+                    download(token_payload, headers, id, url, params, &cookies).await?
                 },
             };
 
-            let status = res.status();
-
-            if status == reqwest::StatusCode::OK {
-                #[cfg(debug_assertions)]
-                println!("[server.import_nfe_rs({id})] {url} : ... response Ok");
-
-                let text = res.text().await?;
-
-                if text.contains("EAN") == false {
-                    return import_consultadanfe_com(token_payload, headers, id).await;
-                }
-
-                let message = save_file(&text, "html", &token_payload, &headers).await?;
-                return Ok(message)
-            } else {
-                #[cfg(debug_assertions)]
-                println!("[server.import_nfe_rs({id})] {url} : ... response Failt");
-
-                let text = res.text().await?;
-                return Err(text)?;
-            }
+            Ok(res)
         }
 
         async fn import_consultadanfe_com(token_payload: &Claims, headers :&HashMap<String, String>, id :&str) -> Result<String, Box<dyn std::error::Error>> {
@@ -391,16 +436,50 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             return Err("[save_file] Missing 'id' in query regex.")?;
         };
 
+        let gov_br_auth = {
+            let rms = rufs.lock().await;
+            let db_schema = "rufs_customer_".to_owned() + token_payload.customer.as_str();
+            let key = json!({"name": "nfe_import-gov_br_auth"});
+
+            if let Some(gov_br_auth) = headers.get("govbrauth") {
+                let obj = json!({"name": "nfe_import-gov_br_auth", "description": "Cookie GovBrAuth obtido no login do site Gov.Br do governo federal", "rufsGroupOwner": "nfe_guest_group", "value": gov_br_auth});
+                
+                if let Some(obj_old) = rms.entity_manager.find_one(&rms.openapi, &db_schema, "config", &key).await.map_err(|err| format!("Broken to find config 'nfe_import-gov_br_auth' : {err}"))? {
+                    if obj_old != obj {
+                        rms.entity_manager.update(&rms.openapi, &db_schema, "config", &key, &obj, &token_payload.name).await?;
+                    }
+                } else {
+                    rms.entity_manager.insert(&rms.openapi, &db_schema, "config", &obj, &token_payload.name).await?;
+                }
+
+                gov_br_auth.clone()
+            } else {
+                let Some(obj) = rms.entity_manager.find_one(&rms.openapi, &db_schema, "config", &key).await? else {
+                    return Err("Missing GovBrAuth !")?;
+                };
+
+                let Some(value) = obj.get("value") else {
+                    return Err("Broken 'value' of GovBrAuth config.")?;
+                };
+
+                let Some(gov_br_auth) = value.as_str() else {
+                    return Err("Broken 'value' content type of GovBrAuth config.")?;
+                };
+
+                gov_br_auth.to_string()
+            }            
+        };
+
         let id = id.as_str().replace(" ", "");
 
         if id.starts_with("43") {
-            return import_nfe_rs(token_payload, headers, &id).await;
+            return import_nfe_rs(token_payload, headers, &id, &gov_br_auth).await;
         } else {
             return import_consultadanfe_com(token_payload, headers, &id).await;
         }
     }
 
-    async fn import_nfce_csv(token_payload: &Claims, query :&str, headers :&HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
+    async fn import_nfce_csv(rufs: Arc<Mutex<RufsMicroService<'static>>>, token_payload: &Claims, query :&str, headers :&HashMap<String, String>) -> Result<String, Box<dyn std::error::Error>> {
         let mut messages = vec![];
         let query = query.replace("\r", "");
         let list = query.split("\n");
@@ -415,7 +494,7 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
             #[cfg(debug_assertions)]
             println!("[server.import_nfce_csv()] : {line}");
-            let message = import_nfe(&token_payload, line, &headers).await?;
+            let message = import_nfe(rufs.clone(), &token_payload, line, &headers).await?;
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             messages.push(message);
         }
@@ -533,31 +612,28 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "accountOther") {
             field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(-7));
         }
-/*
-        {
-            for field_name in ["id", "dueDate", "payday"] {
-                if let Some(field) = rufs.openapi.get_property_mut("requestPayment", field_name) {
-                    field.schema_data.extensions.insert("x-sortType".to_string(), json!("desc"));
-                }
-            }
 
-            let mut order_index = 2;
-
-            for field_name in ["account_other", "request", "type", "number", "balance", "value", "id", "account", "dueDate", "payday"] {
-                if let Some(field) = rufs.openapi.get_property_mut("requestPayment", field_name) {
-                    field.schema_data.extensions.insert("x-orderIndex".to_string(), json!(order_index));
-                    order_index = order_index + 1;
-                }
-            }
+        if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "payday") {
+            field.schema_data.extensions.insert("x-updatable".to_string(), Value::Bool(false));
+            field.schema_data.extensions.insert("x-hidden".to_string(), Value::Bool(true));
         }
-*/
+
+        if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "balance") {
+            field.schema_data.extensions.insert("x-updatable".to_string(), Value::Bool(false));
+            field.schema_data.extensions.insert("x-hidden".to_string(), Value::Bool(true));
+        }
+
+        if let Some(field) = rufs.openapi.get_property_mut("requestPayment", "balanceFactor") {
+            field.schema_data.extensions.insert("x-updatable".to_string(), Value::Bool(false));
+            field.schema_data.extensions.insert("x-hidden".to_string(), Value::Bool(true));
+        }
+
         if let Some(field) = rufs.openapi.get_property_mut("accountBalance", "date") {
             field.schema_data.extensions.insert("x-updatable".to_string(), Value::Bool(false));
         }
 
         if let Some(field) = rufs.openapi.get_property_mut("accountBalance", "difference") {
             field.schema_data.extensions.insert("x-hidden".to_string(), Value::Bool(true));
-            //field.schema_data.extensions.insert("x-tableVisible".to_string(), Value::Bool(true));
         }
 
         rufs.store_open_api()?;
@@ -646,7 +722,7 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     println!("[server.handle_upload()] : text({})", text.len());
 
                     let message = if query.contains("type=csv") {
-                        warp_try!(import_nfce_csv(&token_payload, &text, &headers).await)
+                        warp_try!(import_nfce_csv(rufs.clone(), &token_payload, &text, &headers).await)
                     } else if query.contains("type=xml") {
                         warp_try!(save_file(&text, "xml", &token_payload, &headers).await)
                     } else if query.contains("type=html") {
@@ -676,7 +752,7 @@ async fn server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 warp_try!(rufs_base_rust::request_filter::check_authorization::<RufsMicroService>(&rms, &headers, &path, &method).await)
             };
 
-            let res = warp_try!(import_nfe(&token_payload, &query, &headers).await);
+            let res = warp_try!(import_nfe(rufs.clone(), &token_payload, &query, &headers).await);
             let ret = warp::reply::json(&res);
             return Ok(Box::new(ret));
         }

@@ -192,27 +192,29 @@ function compile() {
 }
 
 function test_side() {
+  #clear && ./cloud.sh --drop-schema 12345678901 && ~/Downloads/Selenium-IDE-4.1.0-beta.3.AppImage --force-device-scale-factor=0.8
+  #document.getElementById(Array.from(document.querySelectorAll('a')).find(el => el.textContent == '/account').id.replace('table_row-col-edit-rufs_user--edit-roles--path-', 'table_row-edit-edit-rufs_user--edit-roles--')).click()
   $compose_cli_local down selenium-side-runner
   $compose_cli_local up -d selenium-side-runner
   sleep 4
   mkdir -p ./tmp
-  rm -f ./tmp/*
-  jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("^id=new-\\w+--date")) | select(.command == "//sendKeys")).command = "sendKeys"' tests.side > ./tmp/tmp0.json
-  jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("^id=new-\\w+--date")) | select(.command == "type")).command = "//type"' ./tmp/tmp0.json > ./tmp/tests.json
-  #jq '((.tests[] | select(.name | test("request_buy_new_2")).commands[]) | select(.target == "id=table_row-col-search-account_balance--balance-0")).target = "id=table_row-col-search-account_balance--balance-2"' ./tmp/tmp1.json > ./tmp/tests.json
+  rm -f ./tmp/*.png
+  #jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("^id=new-\\w+--date")) | select(.command == "type")) |= (.command = "executeScript" | .target = "const e = document.querySelector('\''#\(.target[3:])'\'');e.value='\''\(.value)'\'';e.dispatchEvent(new Event('\''input'\'',{bubbles:true}));e.dispatchEvent(new Event('\''change'\'',{bubbles:true}));" | .value = "")' tests.v4.json.side > tests.side
+  #jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("#new-\\w+--date")) | select(.command == "//sendKeys")).command = "sendKeys"' tests.electron.side > ./tmp/tmp0.json
+  #jq '((.tests[] | select(.name | test("request_buy_new|create_account")).commands[]) | select(.target | test("#new-\\w+--date")) | select(.command == "executeScript")).command = "//executeScript"' ./tmp/tmp0.json > ./tmp/tests.json
 
   $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
-  $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'main' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
+  $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'main' -j '"--bail 1 --detectOpenHandles"' tests.side
 
   if [[ -f 'data/clipp-12345678901.fdb' ]]; then
     $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
     clipp_import 2024-09-12 12345678901 guest 123456
-    $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_clipp' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
+    $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_clipp' -j '"--bail 1 --detectOpenHandles"' tests.side
   fi
 
   $docker_cli_local exec -it postgres psql postgres://$PGUSER:$PGPASSWORD@localhost:$PGPORT/rufs_nfe -c "DROP SCHEMA IF EXISTS rufs_customer_12345678901 CASCADE"
-  $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_sefaz' -j '"--bail 1 --detectOpenHandles"' ./tmp/tests.json
-  #jq '((.tests[] | select(.name == "remove_request_2").commands[]) | select(.id == "12835e51-ee6c-4fed-a9df-8ede5f3e880a")).target = "id=table_row-edit-edit-request--search-request_product--1"' ./tmp/tests.json > ./tmp/tmp0.json;
+  sed -i "s/{GOV_BR}/$GOV_BR/" tests.side
+  $compose_cli_local exec selenium-side-runner selenium-side-runner -f 'import_from_sefaz' -j '"--bail 1 --detectOpenHandles"' tests.side
 }
 
 function update() {

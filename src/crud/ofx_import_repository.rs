@@ -69,7 +69,7 @@ impl OfxImportRepository {
     }
 
     pub async fn get_all(&self) -> Result<Vec<OfxImport>, sqlx::Error> {
-        sqlx::query_as::<_, OfxImport>(r#"SELECT * FROM ofx_import WHERE request_payment IS NULL"#)
+        sqlx::query_as::<_, OfxImport>(r#"SELECT * FROM ofx_import WHERE request_payment IS NULL ORDER BY date_posted DESC,fit_id DESC"#)
             .fetch_all(&self.pool)
             .await
     }

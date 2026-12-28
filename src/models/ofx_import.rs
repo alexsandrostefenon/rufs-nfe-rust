@@ -25,5 +25,6 @@ pub struct OfxImport {
     pub amount: Decimal,
     pub balance: Decimal,
     pub memo: Option<String>,
+    pub date_ref: Option<NaiveDateTime>,
     pub request_payment: Option<i32>,
 }

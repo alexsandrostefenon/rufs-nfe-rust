@@ -572,7 +572,7 @@ pub async fn import_document(auth_token :&str, mut document :Value, require_requ
 		let account = {
 			let payment_type = request_payment.get("type").ok_or("Missing field 'type'.")?.as_u64().ok_or("field 'type' is not 'u64'")?;
 			let description = map_accounts.get(&payment_type).unwrap_or(&"Caixa interno");
-			let url = format!("{url_base}account?person={person_dest_cnpj_cpf}&description={description}");
+			let url = format!("{url_base}account?filter[person]={person_dest_cnpj_cpf}&filter[description]={description}");
 			#[cfg(debug_assertions)]
 			println!("[import_document.merge] curl -X GET '{url}' -H 'Authorization: Bearer {auth_token}';");
 			let res = client.get(&url).bearer_auth(auth_token).send().await?;

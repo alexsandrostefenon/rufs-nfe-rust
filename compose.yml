@@ -189,7 +189,7 @@ services:
       - selenium-standalone-firefox
   rust-build:
     container_name: rust-build
-    image: localhost/rust-runtime:latest
+    image: localhost/rust-build:latest
     command: sleep infinity
   rust-runtime:
     container_name: rust-runtime

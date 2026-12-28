@@ -66,3 +66,6 @@ https://piloto-cbs.tributos.gov.br/servico/calculadora-consumo/calculadora/calcu
 
 ## Oficial data tables
 - banks : https://www.bcb.gov.br/content/estabilidadefinanceira/str1/ParticipantesSTR.csv;
+
+## Autenticação no gov.br
+https://acesso.gov.br/roteiro-tecnico/iniciarintegracao.html

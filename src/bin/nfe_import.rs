@@ -837,9 +837,9 @@ async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
         let mut document = parse_xml(xml).await?;
         document["customer"] = json!(customer);
 		import_document(auth_token, document, true, false).await?;
-	} else if let Some(_pos_ini) = find_subsequence(&contents, b"Content/css/SiteSefaz.css") {
+	} else if let Some(_pos_ini) = find_subsequence(&contents, b"sefazrs") {
 		// processa site da sefaz RS
-        if let Some(pos_ini) = find_subsequence(&contents, b"<html>") {
+        if let Some(pos_ini) = find_subsequence(&contents, b"<html") {
             let contents = &contents[pos_ini..];
 
             if let Some(pos_end) = find_subsequence(&contents, b"</html>") {

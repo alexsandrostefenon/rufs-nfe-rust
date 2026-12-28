@@ -2,10 +2,11 @@ use std::str::FromStr;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
-use rufs_nfe_rust::{crud::{account_repository::AccountRepository, ofx_import_repository::{InsertOfxImportParams, OfxImportRepository}, request_payment_repository::RequestPaymentRepository}, models::{ofx_import::OfxImport, request_payment::RequestPayment}};
+use reqwest::StatusCode;
+use rufs_nfe_rust::{crud::{account_repository::AccountRepository, ofx_import_repository::{InsertOfxImportParams, OfxImportRepository}}, models::{ofx_import::OfxImport, request_payment::RequestPayment}};
 use rust_decimal::{Decimal, prelude::FromPrimitive};
-use serde_json::{Value};
-use sqlx::{AssertSqlSafe, ConnectOptions, postgres::PgConnectOptions};
+use serde_json::{Value, json};
+use sqlx::{AssertSqlSafe, postgres::PgConnectOptions};
 use time::OffsetDateTime;
 use tokio::{fs::File, io::AsyncReadExt};
 use ofx_rs::types::{OfxDateTime};
@@ -31,20 +32,120 @@ fn ofx_to_naive_local(ofx_dt: &OfxDateTime) -> Option<NaiveDateTime> {
 }
 
 async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
-	let Some(file_path) = message.get("file") else {
-		Err(r#"Missing field "file" in broker message !"#)?
-	};
-
-	let Some(file_path) = file_path.as_str() else {
-		Err(r#"Field "file" in broker message is not string !"#)?
-	};
-
 	let Some(auth_token) = message.get("authorization") else {
 		return Err(format!("Missing field authorization in message"))?;
 	};
 
 	let Some(auth_token) = auth_token.as_str() else {
 		return Err(format!("Field ath is not string."))?;
+	};
+
+	#[cfg(debug_assertions)]
+	let url_base = format!("http://localhost:8081/rest/");
+	#[cfg(not(debug_assertions))]
+	let url_base = format!("http://rufs-nfe:8080/rest/");
+	let client = reqwest::Client::new();
+
+	let post = async |schema_name_snake: &str, obj: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+		let url = format!("{url_base}{schema_name_snake}");
+		#[cfg(debug_assertions)]
+		println!("[post({schema_name_snake})] {url}");
+		let res = client.post(url).bearer_auth(auth_token).json(obj).send().await?;
+		let status = res.status();
+
+		if status == StatusCode::OK {
+			match res.json().await {
+				Ok(value) => return Ok(value),
+				Err(err) => {
+					return Err(format!("{err}"))?;
+				},
+			}
+		} else {
+			#[cfg(debug_assertions)]
+			eprintln!("[import_document.post({schema_name_snake})] obj : {obj}");
+			let text = res.text().await?;
+			return Err(text)?;
+		}
+	};
+
+	let publish = async |schema_name_snake :&str, primary_keys :&[&str], obj :&Value, replace: bool| -> Result<Value, Box<dyn std::error::Error>> {
+		#[cfg(debug_assertions)]
+		println!("[publish({schema_name_snake}, {:?})] : {:?}", primary_keys, obj);
+		let mut query_list = vec![];
+
+		for primary_key_name in primary_keys {
+			#[cfg(debug_assertions)]
+			println!("[import_document.primary_key_name {primary_key_name}] starting ...");
+			let Some(primary_key) = obj.get(primary_key_name) else {
+				let str = serde_json::to_string_pretty(obj)?;
+				eprintln!("[import_document.merge.primary_key_name] error : {str}.");
+				return Err(format!("Missing field '{primary_key_name}' in structure {schema_name_snake} in parsed object : {str}"))?;
+			};
+
+			let primary_key = match primary_key {
+				Value::Number(number) => number.to_string(),
+				Value::String(value) => value.to_string(),
+				_ => return Err(format!("Invalid primary_key : {primary_key}"))?,
+			};
+
+			query_list.push(format!("{primary_key_name}={primary_key}"));
+			//#[cfg(debug_assertions)]
+			//println!("[import_document.primary_key_name {primary_key_name}] ... exited");
+		}
+
+		let url = format!("{url_base}{schema_name_snake}?{}", query_list.join("&"));
+
+		let method;
+		#[cfg(debug_assertions)]
+		println!("[import_document put/patch] {url}, starting ...");
+
+		let res = if replace {
+			method = "put";
+			client.put(&url).bearer_auth(auth_token).json(&obj).send().await?
+		} else {
+			method = "patch";
+			client.patch(&url).bearer_auth(auth_token).json(&obj).send().await?
+		};
+
+		#[cfg(debug_assertions)]
+		println!("[import_document put/patch] ... exited");
+
+		let status = res.status();
+
+		let obj = if status != StatusCode::OK {
+			let text = res.text().await?;
+
+			if text.starts_with("Missing data in") {
+				post(schema_name_snake, &obj).await?
+			} else {
+				eprintln!("[import_document.merge.publish()]\ncurl -X {method} {url} -d '{obj}' -H 'Content-Type: application/json' -H 'authorization: Bearer {auth_token}';\nerror message : {text}");
+				return Err(text)?;
+			}
+		} else {
+			let value = res.json::<Value>().await?;
+
+			if let Some(list) = value.as_array() {
+				if list.len() == 0 {
+					post(schema_name_snake, &obj).await?
+				} else {
+					return Err(format!("Bad put/patch response : {:?}", list))?;
+				}
+			} else {
+				value
+			}
+		};
+
+		#[cfg(debug_assertions)]
+		println!("[import_document.publish({schema_name_snake})] ... finished");
+		return Ok(obj);
+	};
+
+	let Some(file_path) = message.get("file") else {
+		Err(r#"Missing field "file" in broker message !"#)?
+	};
+
+	let Some(file_path) = file_path.as_str() else {
+		Err(r#"Field "file" in broker message is not string !"#)?
 	};
 
     let contents = {
@@ -134,10 +235,12 @@ async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
 		}
 	}
 
+	println!("Processing unmatched registers...");
+
 	let list = ofx_import_repository.get_all().await?;
 	let account_repository = AccountRepository::new(pool.clone());
 	let accounts = account_repository.get_all().await?;
-	let request_payment_repository = RequestPaymentRepository::new(pool.clone());
+	//let request_payment_repository = RequestPaymentRepository::new(pool.clone());
 	let regex_date_ref = Regex::new(r#"\s?(?P<day>[0123]\d)\s?(?P<month>[01]\d)$"#)?;
 	let regex_memo = Regex::new(r#"^(?P<type>ON|DA|RSHOP|PIX TRANSF|PIX QRS|DEV PIX|RSCSS|RSCCS|PAY|SAQUE|REND) (?P<name>.*)"#)?;
 	let regex_itau = Regex::new(r#"^(?P<agency>\d{4})(?P<account>\d{5})(?P<account_dv>\d)$"#)?;
@@ -150,19 +253,23 @@ async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
 		};
 	
 		let Some(cap) = regex_account.captures(&item.account_id) else {
-			return Err(format!("Broken account_id from '{}'.", item.account_id))?;
+			eprintln!("Broken account_id from '{}', item : {:?}.", item.account_id, item);
+			continue;
 		};
 
 		let Some(agency) = cap.name("agency") else {
-			return Err(format!("Missing agency from account_id '{}'.", item.account_id))?;
+			eprintln!("Missing agency from account_id '{}', item : {:?}.", item.account_id, item);
+			continue;
 		};
 
 		let Some(account) = cap.name("account") else {
-			return Err(format!("Missing account from account_id '{}'.", item.account_id))?;
+			eprintln!("Missing account from account_id '{}', item : {:?}.", item.account_id, item);
+			continue;
 		};
 
 		let Some(account_dv) = cap.name("account_dv") else {
-			return Err(format!("Missing account_dv from account_id '{}'.", item.account_id))?;
+			eprintln!("Missing account_dv from account_id '{}', item : {:?}.", item.account_id, item);
+			continue;
 		};
 
 		let account_with_dv = format!("{}-{}", account.as_str(), account_dv.as_str());
@@ -182,52 +289,100 @@ async fn import(message :&Value) -> Result<(), Box<dyn std::error::Error>> {
 			continue;
 		};
 
-		let Some(memo) = item.memo else {
-			eprintln!("Missing memo from item '{:?}'.", item);
-			continue;
-		};
-
-		let (day, month, pos_end) = if let Some(cap) = regex_date_ref.captures(memo.as_str()) {
-			(cap.name("day"), cap.name("month"), cap.get(0).unwrap().start())
+		let date = if let Some(date) = item.date_ref {
+			date
 		} else {
-			(None, None, memo.len())
+			let Some(ref memo) = item.memo else {
+				eprintln!("Missing memo from item '{:?}'.", item);
+				continue;
+			};
+
+			let (day, month, pos_end) = if let Some(cap) = regex_date_ref.captures(memo.as_str()) {
+				(cap.name("day"), cap.name("month"), cap.get(0).unwrap().start())
+			} else {
+				(None, None, memo.len())
+			};
+
+			let Some(cap) = regex_memo.captures(&memo[0..pos_end]) else {
+				eprintln!("Broken memo from '{memo}', item : {:?}.", item);
+				continue;
+			};
+
+			let Some(transfer_media) = cap.name("type") else {
+				eprintln!("Missing type from memo '{memo}', item : {:?}.", item);
+				continue;
+			};
+
+			let Some(origin_dest) = cap.name("name") else {
+				eprintln!("Missing name from memo '{memo}', item : {:?}.", item);
+				continue;
+			};
+
+			let date = if let Some(day) = day && let Some(month) = month {
+				let str = format!("2026-{}-{} 00:00:00", month.as_str(), day.as_str());
+				let res = NaiveDateTime::parse_from_str(&str, "%Y-%m-%d %H:%M:%S")?;
+				res
+			} else {
+				if day.is_some() || month.is_some() {
+					eprintln!("broken day ({:?}) / month ({:?}), item : {:?}", day, month, item);
+				}
+
+				item.date_posted
+			};
+/*
+			let _res = sqlx::query_as::<_, OfxImport>(r#"UPDATE ofx_import SET date_ref=$1,transfer_media=$2,origin_dest=$3 WHERE bank_id=$4 and account_id=$5 and fit_id=$6 RETURNING *"#)
+			.bind(date)
+			.bind(transfer_media.as_str())
+			.bind(origin_dest.as_str())
+			.bind(&item.bank_id)
+			.bind(&item.account_id)
+			.bind(&item.fit_id)
+			.fetch_one(&pool).await?;
+		*/
+			let obj = json!({"dateRef": date, "transferMedia": transfer_media.as_str(), "originDest": origin_dest.as_str(), "bankId": &item.bank_id, "accountId": &item.account_id, "fitId": &item.fit_id});
+			let _res = publish("ofx_import", &["bankId", "accountId", "fitId"], &obj, true).await?;
+			date
 		};
 
-		let Some(cap) = regex_memo.captures(&memo[0..pos_end]) else {
-			return Err(format!("Broken memo from '{memo}'."))?;
-		};
+		#[cfg(debug_assertions)]
+		println!("SELECT * FROM rufs_customer_{}.request_payment WHERE account={} and CAST(due_date AS date)='{}' and payday IS NULL and abs(abs(value) - abs({})) <= 0.01;", customer.as_str(), account.id, date, item.amount);
 
-		let Some(typ) = cap.name("type") else {
-			return Err(format!("Missing type from memo '{memo}'."))?;
-		};
-
-		let Some(name) = cap.name("name") else {
-			return Err(format!("Missing name from memo '{memo}'."))?;
-		};
-
-		let date = if let Some(day) = day && let Some(month) = month {
-			let str = format!("2026-{}-{} 00:00:00", month.as_str(), day.as_str());
-			let res = NaiveDateTime::parse_from_str(&str, "%Y-%m-%d %H:%M:%S")?;
-			res
-		} else {
-			if day.is_some() || month.is_some() {
-				return Err(format!("broken day ({:?}) / month ({:?})", day, month))?;
-			}
-
-			continue;
-		};
-
-        let list_payments = sqlx::query_as::<_, RequestPayment>(r#"SELECT * FROM request_payment WHERE account=$1 and CAST(due_date AS date)=$2 and payday IS NULL"#)
+        let list_payments = sqlx::query_as::<_, RequestPayment>(r#"SELECT * FROM request_payment WHERE account=$1 and CAST(due_date AS date)=$2 and payday IS NULL and abs(abs(value) - abs($3)) <= 0.01"#)
         .bind(account.id)
         .bind(date)
+        .bind(item.amount)
         .fetch_all(&pool)
         .await?;
 
-		if let Some(request_payment) = list_payments.iter().find(|&x| (x.value.abs() - item.amount.abs()) <= Decimal::new(100, 2).abs()) {
-			let _res = sqlx::query_as::<_, RequestPayment>(r#"UPDATE request_payment SET payday = $1 WHERE id = $2 RETURNING *"#)
-			.bind(&item.date_posted).bind(request_payment.id).fetch_one(&pool).await?;
-			let _res = sqlx::query_as::<_, OfxImport>(r#"UPDATE ofx_import SET request_payment = $1 WHERE bank_id = $2 and account_id = $3 and fit_id = $4 RETURNING *"#)
-			.bind(request_payment.id).bind(&item.bank_id).bind(&item.account_id).bind(&item.fit_id).fetch_one(&pool).await?;
+		if let Some(request_payment) = list_payments.iter().find(|&x| (x.value.abs() - item.amount.abs()).abs() <= Decimal::new(1, 2)) {
+			/*
+			#[cfg(debug_assertions)]
+			println!("UPDATE rufs_customer_{}.request_payment SET payday = '{}',number = coalesce(number,'{}') WHERE id = {}", customer.as_str(), item.date_posted, item.fit_id, request_payment.id);
+			// TODO : fazer o PATCH via REST, usando o "auth_token" que foi informado, assim evita seja feita alteração por usuário sem autorização.
+			let _res = sqlx::query_as::<_, RequestPayment>(r#"UPDATE request_payment SET payday = $1,number = coalesce(number,$2) WHERE id = $3 RETURNING *"#)
+			.bind(&item.date_posted)
+			.bind(&item.fit_id)
+			.bind(request_payment.id)
+			.fetch_one(&pool).await?;
+		*/
+			let obj = json!({"payday": item.date_posted, "number": &item.fit_id, "id": request_payment.id});
+			let _res = publish("request_payment", &["id"], &obj, true).await?;
+		/*
+			#[cfg(debug_assertions)]
+			println!("UPDATE rufs_customer_{}.ofx_import SET request_payment = {},date_last_change = CURRENT_TIMESTAMP WHERE bank_id = '{}' and account_id = '{}' and fit_id = {};", customer.as_str(), request_payment.id, item.bank_id, item.account_id, item.fit_id);
+			let _res = sqlx::query_as::<_, OfxImport>(r#"UPDATE ofx_import SET request_payment=$1,date_last_change=CURRENT_TIMESTAMP WHERE bank_id = $2 and account_id = $3 and fit_id = $4 RETURNING *"#)
+			.bind(request_payment.id)
+			.bind(&item.bank_id)
+			.bind(&item.account_id)
+			.bind(&item.fit_id)
+			.fetch_one(&pool).await?;
+		*/
+			let obj = json!({"requestPayment": request_payment.id, "bankId": &item.bank_id, "accountId": &item.account_id, "fitId": &item.fit_id});
+			let _res = publish("ofx_import", &["bankId", "accountId", "fitId"], &obj, true).await?;
+		} else {
+			if item.amount <= Decimal::new(0, 2) || item.amount >= Decimal::new(200, 2) {
+				println!("Missing request_payment for ofx : {:?}", item);
+			}
 		}
 	}
 

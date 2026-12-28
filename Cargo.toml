@@ -1,6 +1,6 @@
 [package]
 name = "rufs-nfe-rust"
-version = "1.0.30"
+version = "1.0.33"
 authors = ["Alexsandro Stefenon <alexsandrostefenon@gmail.com>"]
 edition = "2024"
 
